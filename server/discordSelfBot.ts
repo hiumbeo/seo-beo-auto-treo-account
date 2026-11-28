@@ -22,6 +22,13 @@ import {
   type VoiceRecorderPublicState,
   type VoiceRecordingClipPublic,
 } from './voiceRecorder.ts';
+import {
+  BananaRedeemService,
+  type BananaButtonType,
+  type BananaRedeemHistoryItem,
+  type BananaRedeemPanelInfo,
+  type BananaRedeemPublicState,
+} from './bananaRedeem.ts';
 
 export type DiscordStatus = 'online' | 'idle' | 'dnd' | 'invisible';
 
@@ -62,6 +69,15 @@ export interface ActivityConfig {
   questAutoBackToVN: boolean;
   snipeWebhookUrl: string;
   voiceWebhookUrl: string;
+  bananaAutoRedeemEnabled: boolean;
+  bananaPanelChannelId: string;
+  bananaPanelGuildId: string;
+  bananaButtonType: BananaButtonType;
+  bananaWatchGuildIds: string;
+  bananaWatchChannelIds: string;
+  bananaCustomRegex: string;
+  bananaWebhookUrl: string;
+  bananaAllowBotMessages: boolean;
 }
 
 export interface RobloxAccountPublic {
@@ -194,6 +210,7 @@ export interface BotPublicState {
   logs: LogEntry[];
   snipedMessages: SnipedMessagePublic[];
   voiceRecorder: VoiceRecorderPublicState;
+  bananaRedeem: BananaRedeemPublicState;
 }
 
 interface SnipeAttachment {
@@ -302,6 +319,15 @@ export const ROBLOX_PRESET: ActivityConfig = {
   questAutoBackToVN: true,
   snipeWebhookUrl: '',
   voiceWebhookUrl: '',
+  bananaAutoRedeemEnabled: false,
+  bananaPanelChannelId: '',
+  bananaPanelGuildId: '',
+  bananaButtonType: 'redeem',
+  bananaWatchGuildIds: '',
+  bananaWatchChannelIds: '',
+  bananaCustomRegex: '',
+  bananaWebhookUrl: '',
+  bananaAllowBotMessages: false,
 };
 
 function buildSuperPropertiesObj() {
@@ -403,7 +429,7 @@ export class DiscordSelfBotManager extends EventEmitter {
   private messageCache = new Map<string, CachedDiscordMessage>();
   private deletedMessagesByChannel = new Map<string, DeletedMessageEntry[]>();
   private guildNameCache = new Map<string, string>();
-  private channelNameCache = new Map<string, { name: string; guildId?: string }>();
+  private channelNameCache = new Map<string, { name: string; guildId?: string; topic?: string }>();
   private userLabelCache = new Map<string, string>();
   private totalSnipeBufferBytes = 0;
   private subscribedGuildIds = new Set<string>();
@@ -411,6 +437,7 @@ export class DiscordSelfBotManager extends EventEmitter {
   private ignoredDeleteIds = new Set<string>();
   private guildSubscribeTimers: NodeJS.Timeout[] = [];
   private voiceRecorder: VoiceRecorderService;
+  private bananaRedeem: BananaRedeemService;
 
   constructor() {
     super();
@@ -470,6 +497,48 @@ export class DiscordSelfBotManager extends EventEmitter {
           this.emitUpdate();
         }
       },
+    });
+    this.bananaRedeem = new BananaRedeemService({
+      getToken: () => this.token,
+      getSessionId: () => this.sessionId,
+      getSelfUserId: () => this.user?.id || null,
+      getHeaders: () => this.getHeaders(),
+      getConfig: () => ({
+        enabled: this.config.bananaAutoRedeemEnabled,
+        panelChannelId: this.config.bananaPanelChannelId,
+        panelGuildId: this.config.bananaPanelGuildId,
+        buttonType: this.config.bananaButtonType,
+        watchGuildIds: this.config.bananaWatchGuildIds,
+        watchChannelIds: this.config.bananaWatchChannelIds,
+        customRegex: this.config.bananaCustomRegex,
+        webhookUrl: this.config.bananaWebhookUrl,
+        allowBotMessages: this.config.bananaAllowBotMessages,
+      }),
+      getFallbackWebhookUrl: () => this.config.snipeWebhookUrl || '',
+      updateConfig: (partial) => {
+        if (partial.panelChannelId !== undefined) this.config.bananaPanelChannelId = partial.panelChannelId;
+        if (partial.panelGuildId !== undefined) this.config.bananaPanelGuildId = partial.panelGuildId;
+        this.persistState();
+      },
+      resolveChannelMeta: (channelId) => {
+        const ch = this.channelNameCache.get(channelId);
+        const guildId = ch?.guildId;
+        const guildName = guildId ? this.guildNameCache.get(guildId) : undefined;
+        return { channelName: ch?.name, guildId, guildName };
+      },
+      getKnownPanelCandidateChannels: () => {
+        const out: Array<{ channelId: string; guildId?: string; name?: string; topic?: string }> = [];
+        for (const [channelId, ch] of this.channelNameCache.entries()) {
+          const nameLower = (ch.name || '').toLowerCase();
+          const topicLower = (ch.topic || '').toLowerCase();
+          if (topicLower.includes('banana-panel:member') || nameLower === 'member-panel' || nameLower.includes('member-panel')) {
+            out.push({ channelId, guildId: ch.guildId, name: ch.name, topic: ch.topic });
+          }
+        }
+        return out;
+      },
+      onLog: (level, source, msg) => this.addLog(level, source, msg),
+      onStateChange: () => this.emitUpdate(),
     });
     this.loadPersistedState();
   }
@@ -577,6 +646,15 @@ export class DiscordSelfBotManager extends EventEmitter {
       if (process.env.VOICE_WEBHOOK_URL?.trim() && !this.config.voiceWebhookUrl) {
         this.config.voiceWebhookUrl = process.env.VOICE_WEBHOOK_URL.trim();
       }
+      if (process.env.BANANA_PANEL_CHANNEL_ID?.trim() && !this.config.bananaPanelChannelId) {
+        this.config.bananaPanelChannelId = process.env.BANANA_PANEL_CHANNEL_ID.trim();
+      }
+      if (process.env.BANANA_WATCH_GUILD_IDS?.trim() && !this.config.bananaWatchGuildIds) {
+        this.config.bananaWatchGuildIds = process.env.BANANA_WATCH_GUILD_IDS.trim();
+      }
+      if (process.env.BANANA_AUTO_REDEEM === 'true') {
+        this.config.bananaAutoRedeemEnabled = true;
+      }
       this.config.platform = 'desktop';
 
       if (this.robloxProfile) {
@@ -664,6 +742,7 @@ export class DiscordSelfBotManager extends EventEmitter {
       logs: [...this.logs],
       snipedMessages: this.getSnipedMessages(),
       voiceRecorder: this.voiceRecorder.getState(),
+      bananaRedeem: this.bananaRedeem.getState(),
     };
   }
 
@@ -1191,6 +1270,9 @@ export class DiscordSelfBotManager extends EventEmitter {
       if (Array.isArray(ready.guilds) && ready.guilds.length > 0) {
         this.cacheGuildMetadata(ready.guilds);
         this.subscribeGuildsBulk(ready.guilds);
+        if (this.config.bananaAutoRedeemEnabled || this.config.bananaPanelChannelId) {
+          this.bananaRedeem.discoverPanel(this.config.bananaPanelChannelId || undefined).catch(() => {});
+        }
       }
 
       if (this.activityActive) {
@@ -1329,25 +1411,37 @@ export class DiscordSelfBotManager extends EventEmitter {
         id?: string;
         name?: string;
         properties?: { name?: string };
-        channels?: Array<{ id: string; name?: string; type?: number }>;
+        channels?: Array<{ id: string; name?: string; type?: number; topic?: string | null }>;
       };
       if (g?.id) {
-        this.cacheGuildMetadata([g as { id: string; name?: string; properties?: { name?: string }; channels?: Array<{ id: string; name?: string; type?: number }> }]);
+        this.cacheGuildMetadata([g as { id: string; name?: string; properties?: { name?: string }; channels?: Array<{ id: string; name?: string; type?: number; topic?: string | null }> }]);
         this.subscribeSingleGuild(g.id, g.channels);
       }
     } else if (eventName === 'CHANNEL_CREATE' || eventName === 'CHANNEL_UPDATE') {
-      const ch = data as { id?: string; name?: string; guild_id?: string };
+      const ch = data as { id?: string; name?: string; guild_id?: string; topic?: string | null };
       if (ch?.id && ch?.name) {
-        this.channelNameCache.set(ch.id, { name: ch.name, guildId: ch.guild_id });
+        this.channelNameCache.set(ch.id, {
+          name: ch.name,
+          guildId: ch.guild_id,
+          topic: ch.topic || undefined,
+        });
       }
+    } else if (eventName === 'INTERACTION_MODAL_CREATE') {
+      this.bananaRedeem.handleInteractionModalCreate(data);
+    } else if (eventName === 'INTERACTION_SUCCESS') {
+      this.bananaRedeem.handleInteractionSuccess(data);
+    } else if (eventName === 'INTERACTION_FAILURE') {
+      this.bananaRedeem.handleInteractionFailure(data);
     } else if (eventName === 'MESSAGE_CREATE') {
       this.ensureChannelSubscribed(data);
       this.cacheIncomingMessage(data);
+      this.bananaRedeem.handleMessageEvent(data).catch(() => {});
       this.handleChatCommand(data).catch((err) => {
         this.addLog('warn', 'Command', `Lỗi xử lý lệnh chat: ${err instanceof Error ? err.message : String(err)}`);
       });
     } else if (eventName === 'MESSAGE_UPDATE') {
       this.handleMessageUpdateForSnipe(data);
+      this.bananaRedeem.handleMessageEvent(data).catch(() => {});
     } else if (eventName === 'MESSAGE_DELETE') {
       this.handleMessageDeleteForSnipe(data).catch(() => {});
     } else if (eventName === 'MESSAGE_DELETE_BULK') {
@@ -2777,7 +2871,7 @@ export class DiscordSelfBotManager extends EventEmitter {
       id: string;
       name?: string;
       properties?: { name?: string };
-      channels?: Array<{ id: string; name?: string; type?: number }>;
+      channels?: Array<{ id: string; name?: string; type?: number; topic?: string | null }>;
     }>
   ) {
     for (const g of guilds) {
@@ -2789,11 +2883,36 @@ export class DiscordSelfBotManager extends EventEmitter {
       if (Array.isArray(g.channels)) {
         for (const ch of g.channels) {
           if (ch?.id && ch?.name) {
-            this.channelNameCache.set(ch.id, { name: ch.name, guildId: g.id });
+            this.channelNameCache.set(ch.id, {
+              name: ch.name,
+              guildId: g.id,
+              topic: ch.topic || undefined,
+            });
           }
         }
       }
     }
+  }
+
+  public async discoverBananaPanel(targetId?: string): Promise<BananaRedeemPanelInfo> {
+    return this.bananaRedeem.discoverPanel(targetId);
+  }
+
+  public async redeemBananaCodeNow(
+    code: string,
+    buttonType?: BananaButtonType,
+    channelId?: string
+  ): Promise<BananaRedeemHistoryItem> {
+    return this.bananaRedeem.redeemNow({
+      code,
+      buttonType,
+      sourceType: 'manual',
+      channelId,
+    });
+  }
+
+  public clearBananaRedeemHistory() {
+    this.bananaRedeem.clearHistory();
   }
 
   public getSnipedMessages(): SnipedMessagePublic[] {
@@ -3179,6 +3298,7 @@ export class DiscordSelfBotManager extends EventEmitter {
         `${prefix}status <online|idle|dnd|invisible> - Đổi trạng thái PC`,
         `${prefix}streak                - Xem chuỗi ngày chơi game thật trên Discord`,
         `${prefix}snipe [số|@user|list] - Xem lại tin nhắn & ảnh vừa bị xóa trong kênh`,
+        `${prefix}redeem <code>         - Nhập nhanh code Banana Hub vào #member-panel`,
         `${prefix}clear <số>            - Xóa nhanh N tin nhắn gần nhất của bạn trong kênh`,
         `${prefix}autoquest [x]         - Tự động nhận & hoàn thành mọi Quest (video + game)`,
         `${prefix}sweepquest            - Quét Quest toàn cầu qua 40 quốc gia`,
@@ -3611,6 +3731,33 @@ export class DiscordSelfBotManager extends EventEmitter {
         await this.sendChannelReply(
           channelId,
           `Đã dừng ghi âm (\`${clip.durationSeconds}s\`)${clip.webhookSent ? ' và gửi về Webhook.' : '.'}`
+        );
+      }
+      return;
+    }
+
+    if (cmd === 'redeem' || cmd === 'bananaredeem') {
+      const code = (args[0] || '').trim();
+      if (!code) {
+        await this.sendChannelReply(channelId, `Dùng \`${prefix}redeem <code>\` (vd: \`${prefix}redeem 6064479b\`).`);
+        return;
+      }
+      try {
+        const result = await this.bananaRedeem.redeemNow({
+          code,
+          buttonType: this.config.bananaButtonType,
+          sourceType: 'command',
+          authorUsername: msg.author.username,
+          channelId,
+        });
+        await this.sendChannelReply(
+          channelId,
+          `[Banana Redeem] \`${result.code}\` (${result.status.toUpperCase()}):\n\`\`\`\n${result.botReply.slice(0, 1400)}\n\`\`\``
+        );
+      } catch (err) {
+        await this.sendChannelReply(
+          channelId,
+          `Redeem \`${code}\` thất bại: ${err instanceof Error ? err.message : String(err)}`
         );
       }
       return;

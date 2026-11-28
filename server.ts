@@ -470,6 +470,41 @@ app.post('/api/snipe/webhook/test', async (req, res) => {
   }
 });
 
+app.post('/api/banana/discover', async (req, res) => {
+  try {
+    const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId : undefined;
+    const panel = await selfBotManager.discoverBananaPanel(targetId);
+    res.json({ ok: true, panel, state: selfBotManager.getPublicState() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Không tìm thấy #member-panel của BananaBot.',
+    });
+  }
+});
+
+app.post('/api/banana/redeem', async (req, res) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const buttonType =
+      req.body?.buttonType === 'redeem_temp' || req.body?.buttonType === 'redeem_hwid'
+        ? req.body.buttonType
+        : 'redeem';
+    const item = await selfBotManager.redeemBananaCodeNow(code, buttonType);
+    res.json({ ok: true, item, state: selfBotManager.getPublicState() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Redeem code Banana Hub thất bại.',
+    });
+  }
+});
+
+app.post('/api/banana/clear', (_req, res) => {
+  selfBotManager.clearBananaRedeemHistory();
+  res.json({ ok: true, state: selfBotManager.getPublicState() });
+});
+
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';

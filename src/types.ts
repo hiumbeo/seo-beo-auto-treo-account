@@ -37,6 +37,15 @@ export interface ActivityConfig {
   questAutoBackToVN: boolean;
   snipeWebhookUrl: string;
   voiceWebhookUrl: string;
+  bananaAutoRedeemEnabled: boolean;
+  bananaPanelChannelId: string;
+  bananaPanelGuildId: string;
+  bananaButtonType: 'redeem' | 'redeem_temp' | 'redeem_hwid';
+  bananaWatchGuildIds: string;
+  bananaWatchChannelIds: string;
+  bananaCustomRegex: string;
+  bananaWebhookUrl: string;
+  bananaAllowBotMessages: boolean;
 }
 
 export interface RobloxLivePresence {
@@ -208,6 +217,53 @@ export interface VoiceRecorderPublicState {
   recentRecordings: VoiceRecordingClipPublic[];
 }
 
+export type BananaButtonType = 'redeem' | 'redeem_temp' | 'redeem_hwid';
+
+export interface BananaRedeemPanelInfo {
+  guildId: string;
+  channelId: string;
+  channelName?: string;
+  messageId: string;
+  applicationId: string;
+  botUsername?: string;
+  buttons: {
+    redeem?: { customId: string; label: string };
+    redeem_temp?: { customId: string; label: string };
+    redeem_hwid?: { customId: string; label: string };
+  };
+  discoveredAt: number;
+}
+
+export interface BananaRedeemHistoryItem {
+  id: string;
+  code: string;
+  buttonType: BananaButtonType;
+  status: 'pending' | 'success' | 'failed' | 'submitted';
+  sourceType: 'auto' | 'manual' | 'command';
+  authorUsername?: string;
+  authorId?: string;
+  channelId?: string;
+  channelName?: string;
+  guildId?: string;
+  guildName?: string;
+  messageSnippet?: string;
+  botReply: string;
+  createdAt: number;
+  finishedAt?: number;
+}
+
+export interface BananaRedeemPublicState {
+  enabled: boolean;
+  busy: boolean;
+  queueLength: number;
+  panel: BananaRedeemPanelInfo | null;
+  triedCount: number;
+  successCount: number;
+  failedCount: number;
+  lastError: string | null;
+  history: BananaRedeemHistoryItem[];
+}
+
 export interface BotPublicState {
   connectionState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
   hasToken: boolean;
@@ -233,4 +289,5 @@ export interface BotPublicState {
   logs: LogEntry[];
   snipedMessages: SnipedMessagePublic[];
   voiceRecorder: VoiceRecorderPublicState;
+  bananaRedeem: BananaRedeemPublicState;
 }

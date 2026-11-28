@@ -15,12 +15,13 @@ import {
   Play,
   Square,
   Terminal,
+  Ticket,
   Trash2,
   UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
-import type { ActivityConfig, BotPublicState } from './types';
+import type { ActivityConfig, BananaButtonType, BotPublicState } from './types';
 import { PresencePreview } from './components/PresencePreview';
 import { RobloxAccountTab } from './components/RobloxAccountTab';
 import { GameCatalogTab } from './components/GameCatalogTab';
@@ -29,9 +30,10 @@ import { VoiceStreamTab } from './components/VoiceStreamTab';
 import { BadgeSpoofTab } from './components/BadgeSpoofTab';
 import { LogsTab } from './components/LogsTab';
 import { SnipeTab } from './components/SnipeTab';
+import { BananaRedeemTab } from './components/BananaRedeemTab';
 import { ExportBotTab } from './components/ExportBotTab';
 
-type NavTab = 'overview' | 'roblox' | 'games' | 'voice' | 'streak' | 'badge' | 'logs' | 'snipe' | 'export';
+type NavTab = 'overview' | 'roblox' | 'games' | 'voice' | 'streak' | 'badge' | 'snipe' | 'banana' | 'logs' | 'export';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Bảng điều khiển', icon: LayoutDashboard },
@@ -41,6 +43,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
   { id: 'streak', label: 'Chuỗi & Auto Quest', icon: Flame },
   { id: 'badge', label: 'Farm Badge & Giờ Chơi', icon: Award },
   { id: 'snipe', label: 'Snipe Tin Xóa', icon: History },
+  { id: 'banana', label: 'Auto Redeem Banana', icon: Ticket },
   { id: 'logs', label: 'Nhật ký Gateway', icon: Terminal },
   { id: 'export', label: 'Host Render & Export', icon: Code2 },
 ];
@@ -410,6 +413,47 @@ export default function App() {
     notify('Đã gửi tin nhắn thử nghiệm tới Snipe Webhook.');
   };
 
+  const handleDiscoverBananaPanel = async (targetId?: string) => {
+    setErrorMsg(null);
+    const res = await fetch('/api/banana/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetId }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.ok) {
+      setErrorMsg(json.error || 'Không tìm thấy #member-panel của BananaBot.');
+      return;
+    }
+    setState(json.state);
+    notify(`Đã nhận diện panel BananaBot tại #${json.panel.channelName || json.panel.channelId}.`);
+  };
+
+  const handleRedeemBananaNow = async (code: string, buttonType: BananaButtonType) => {
+    setErrorMsg(null);
+    const res = await fetch('/api/banana/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, buttonType }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.ok) {
+      setErrorMsg(json.error || 'Redeem code Banana Hub thất bại.');
+      return;
+    }
+    setState(json.state);
+    notify(`Đã gửi code ${code} (${json.item?.status || 'done'}).`);
+  };
+
+  const handleClearBananaHistory = async () => {
+    const res = await fetch('/api/banana/clear', { method: 'POST' });
+    const json = await res.json();
+    if (json.ok) {
+      setState(json.state);
+      notify('Đã xóa lịch sử Auto-Redeem Banana.');
+    }
+  };
+
   const connMeta = state
     ? CONNECTION_LABELS[state.connectionState]
     : CONNECTION_LABELS.disconnected;
@@ -468,6 +512,11 @@ export default function App() {
                 {item.id === 'snipe' && (state?.snipedMessages?.length || 0) > 0 && (
                   <span className="px-1.5 py-0.5 text-[10px] font-mono bg-[#5865F2]/25 text-[#A5B4FC] rounded">
                     {state?.snipedMessages.length}
+                  </span>
+                )}
+                {item.id === 'banana' && state?.config.bananaAutoRedeemEnabled && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono bg-emerald-500/20 text-emerald-300 rounded">
+                    ON
                   </span>
                 )}
               </button>
@@ -994,6 +1043,18 @@ export default function App() {
               onUpdateWebhook={(url) => handleUpdateConfig({ snipeWebhookUrl: url })}
               onTestWebhook={handleTestSnipeWebhook}
               onClearSnipe={handleClearSnipe}
+            />
+          )}
+
+          {activeTab === 'banana' && state && (
+            <BananaRedeemTab
+              bananaRedeem={state.bananaRedeem}
+              config={state.config}
+              gatewayConnected={state.connectionState === 'connected'}
+              onUpdateConfig={handleUpdateConfig}
+              onDiscoverPanel={handleDiscoverBananaPanel}
+              onRedeemNow={handleRedeemBananaNow}
+              onClearHistory={handleClearBananaHistory}
             />
           )}
 
