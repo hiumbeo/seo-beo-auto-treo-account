@@ -1,4 +1,5 @@
-export type BananaButtonType = 'redeem' | 'redeem_temp' | 'redeem_hwid';
+export type RedeemTargetId = 'banana' | 'realkid';
+export type BananaButtonType = 'redeem' | 'redeem_temp' | 'redeem_hwid' | 'auto_first';
 
 export interface BananaRedeemConfig {
   enabled: boolean;
@@ -10,27 +11,54 @@ export interface BananaRedeemConfig {
   customRegex: string;
   webhookUrl: string;
   allowBotMessages: boolean;
+  realkidEnabled: boolean;
+  realkidPanelChannelId: string;
+  realkidPanelGuildId: string;
+  realkidButtonCustomId: string;
+  realkidWatchGuildIds: string;
+  realkidWatchChannelIds: string;
+  realkidCustomRegex: string;
+}
+
+export interface DiscoveredPanelButton {
+  customId: string;
+  label: string;
+  kind: BananaButtonType;
+}
+
+export interface DiscoveredSlashCommand {
+  id: string;
+  version: string;
+  name: string;
+  applicationId: string;
+  optionName: string;
 }
 
 export interface BananaPanelButtons {
   redeem?: { customId: string; label: string };
   redeem_temp?: { customId: string; label: string };
   redeem_hwid?: { customId: string; label: string };
+  auto_first?: { customId: string; label: string };
 }
 
 export interface BananaRedeemPanelInfo {
+  target: RedeemTargetId;
   guildId: string;
   channelId: string;
   channelName?: string;
   messageId: string;
   applicationId: string;
   botUsername?: string;
+  mode: 'button_modal' | 'slash_command';
   buttons: BananaPanelButtons;
+  allButtons: DiscoveredPanelButton[];
+  slashCommand?: DiscoveredSlashCommand;
   discoveredAt: number;
 }
 
 export interface BananaRedeemHistoryItem {
   id: string;
+  target: RedeemTargetId;
   code: string;
   buttonType: BananaButtonType;
   status: 'pending' | 'success' | 'failed' | 'submitted';
@@ -49,13 +77,18 @@ export interface BananaRedeemHistoryItem {
 
 export interface BananaRedeemPublicState {
   enabled: boolean;
+  realkidEnabled: boolean;
   busy: boolean;
   queueLength: number;
   panel: BananaRedeemPanelInfo | null;
+  realkidPanel: BananaRedeemPanelInfo | null;
   triedCount: number;
   successCount: number;
   failedCount: number;
+  realkidSuccessCount: number;
+  realkidFailedCount: number;
   lastError: string | null;
+  realkidLastError: string | null;
   history: BananaRedeemHistoryItem[];
 }
 
@@ -110,8 +143,10 @@ interface RawModalPayload {
 }
 
 interface QueuedRedeemJob {
+  target: RedeemTargetId;
   code: string;
   buttonType: BananaButtonType;
+  customIdOverride?: string;
   sourceType: 'auto' | 'manual' | 'command';
   authorUsername?: string;
   authorId?: string;
@@ -158,10 +193,15 @@ function classifyButtonLabel(labelRaw: string, customIdRaw: string): BananaButto
       return 'redeem_temp';
     }
   }
-  if (label === 'redeem code' || (label.includes('redeem') && label.includes('code') && !label.includes('temp') && !label.includes('hwid'))) {
-    return 'redeem';
-  }
-  if (cid.includes('redeem') && !cid.includes('temp') && !cid.includes('hwid')) {
+  if (
+    label === 'redeem code' ||
+    label === 'redeem' ||
+    label.includes('redeem') ||
+    cid.includes('redeem') ||
+    label.includes('claim key') ||
+    label.includes('enter key') ||
+    label.includes('nhập key')
+  ) {
     return 'redeem';
   }
   return null;
@@ -190,28 +230,63 @@ function extractEmbedText(embeds: unknown): string {
   return parts.join('\n').trim();
 }
 
-export function extractCandidateCodes(text: string, customRegexRaw?: string): string[] {
-  if (!text || !text.trim()) return [];
+function collectButtonsRecursive(nodes: unknown, out: Array<{ customId: string; label: string }>) {
+  if (!Array.isArray(nodes)) return;
+  for (const raw of nodes) {
+    if (!raw || typeof raw !== 'object') continue;
+    const node = raw as {
+      type?: number;
+      custom_id?: string;
+      label?: string;
+      components?: unknown[];
+      accessory?: { type?: number; custom_id?: string; label?: string };
+      component?: { type?: number; custom_id?: string; label?: string };
+    };
+    if (node.type === 2 && node.custom_id) {
+      out.push({ customId: node.custom_id, label: node.label || node.custom_id });
+    }
+    if (node.accessory && node.accessory.type === 2 && node.accessory.custom_id) {
+      out.push({
+        customId: node.accessory.custom_id,
+        label: node.accessory.label || node.accessory.custom_id,
+      });
+    }
+    if (node.component && node.component.type === 2 && node.component.custom_id) {
+      out.push({
+        customId: node.component.custom_id,
+        label: node.component.label || node.component.custom_id,
+      });
+    }
+    if (Array.isArray(node.components)) {
+      collectButtonsRecursive(node.components, out);
+    }
+  }
+}
 
-  // Strip URLs, Discord mentions, custom emojis, and timestamps so hashes/IDs inside links aren't picked up
-  const cleaned = text
+function stripNoise(text: string): string {
+  return text
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, ' ')
     .replace(/<[@#][!&]?\d+>/g, ' ')
     .replace(/<t:\d+(?::[a-zA-Z])?>/g, ' ');
+}
+
+export function extractBananaCodes(text: string, customRegexRaw?: string): string[] {
+  if (!text || !text.trim()) return [];
+  const cleaned = stripNoise(text);
 
   const found: string[] = [];
   const seen = new Set<string>();
   const pushCode = (candidate: string) => {
     const val = candidate.trim();
     if (!val) return;
+    if (/^RK[A-Z0-9]*-/i.test(val)) return;
     const norm = val.toLowerCase();
     if (seen.has(norm)) return;
     seen.add(norm);
     found.push(val);
   };
 
-  // Optional user-configured regex
   if (customRegexRaw && customRegexRaw.trim()) {
     try {
       const re = new RegExp(customRegexRaw.trim(), 'g');
@@ -224,12 +299,11 @@ export function extractCandidateCodes(text: string, customRegexRaw?: string): st
         if (m.index === re.lastIndex) re.lastIndex++;
       }
     } catch {
-      // ignore invalid regex from UI typing
+      // ignore invalid regex
     }
   }
 
-  // Primary Banana Hub key pattern: 8-char hex tokens like "6064479b"
-  // Require both a digit [0-9] and a hex letter [a-fA-F] to avoid plain English words or numeric IDs
+  // Banana Hub 8-char hex tokens like "6064479b"
   const hex8Re = /(?<![a-zA-Z0-9_-])([0-9a-fA-F]{8})(?![a-zA-Z0-9_-])/g;
   let hexMatch: RegExpExecArray | null;
   while ((hexMatch = hex8Re.exec(cleaned)) !== null) {
@@ -239,12 +313,16 @@ export function extractCandidateCodes(text: string, customRegexRaw?: string): st
     }
   }
 
-  // Contextual key drop: e.g. "key: 6064479b" or "code `ab12cd34ef`"
-  const contextRe = /(?:code|key|redeem|banana)\s*[:=\-]?\s*`?([a-zA-Z0-9_-]{6,24})`?/gi;
+  // Contextual drop e.g. "key: 6064479b"
+  const contextRe = /(?:code|key|redeem|banana)\s*[:=\-]?\s*`?([a-zA-Z0-9]{6,20})`?/gi;
   let ctxMatch: RegExpExecArray | null;
   while ((ctxMatch = contextRe.exec(cleaned)) !== null) {
     const token = ctxMatch[1];
-    if (/[0-9]/.test(token) && /[a-zA-Z]/.test(token) && !/^(banana|redeem|script|member|roblox|discord|channel)$/i.test(token)) {
+    if (
+      /[0-9]/.test(token) &&
+      /[a-zA-Z]/.test(token) &&
+      !/^(banana|redeem|script|member|roblox|discord|channel|realkid)$/i.test(token)
+    ) {
       pushCode(token);
     }
   }
@@ -252,14 +330,61 @@ export function extractCandidateCodes(text: string, customRegexRaw?: string): st
   return found;
 }
 
+export function extractRealKidCodes(text: string, customRegexRaw?: string): string[] {
+  if (!text || !text.trim()) return [];
+  const cleaned = stripNoise(text);
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const pushCode = (candidate: string) => {
+    const val = candidate.trim();
+    if (!val) return;
+    const norm = val.toLowerCase();
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    found.push(val);
+  };
+
+  if (customRegexRaw && customRegexRaw.trim()) {
+    try {
+      const re = new RegExp(customRegexRaw.trim(), 'g');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(cleaned)) !== null) {
+        const val = (m[1] || m[0] || '').trim();
+        if (val.length >= 6 && val.length <= 96) {
+          pushCode(val);
+        }
+        if (m.index === re.lastIndex) re.lastIndex++;
+      }
+    } catch {
+      // ignore invalid regex
+    }
+  }
+
+  // RealKid keys: RKPREM-ED70FBC8E560B5E1671888CF7A612056 (or RKKEY-..., RKTEMP-..., RKFREE-..., RK...-...)
+  const rkRe = /(?<![a-zA-Z0-9_-])(RK[A-Z0-9]{1,12}-[A-Za-z0-9]{12,64})(?![a-zA-Z0-9_-])/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rkRe.exec(cleaned)) !== null) {
+    pushCode(m[1]);
+  }
+
+  return found;
+}
+
 export class BananaRedeemService {
   private deps: BananaRedeemDeps;
-  private panel: BananaRedeemPanelInfo | null = null;
+  private panels: Record<RedeemTargetId, BananaRedeemPanelInfo | null> = {
+    banana: null,
+    realkid: null,
+  };
   private triedCodes = new Set<string>();
   private queue: QueuedRedeemJob[] = [];
   private busy = false;
   private history: BananaRedeemHistoryItem[] = [];
-  private lastError: string | null = null;
+  private lastErrors: Record<RedeemTargetId, string | null> = {
+    banana: null,
+    realkid: null,
+  };
   private nonceSeq = 0;
 
   private pendingModals = new Map<string, PendingModalWaiter>();
@@ -280,19 +405,43 @@ export class BananaRedeemService {
     const cfg = this.deps.getConfig();
     let successCount = 0;
     let failedCount = 0;
+    let realkidSuccessCount = 0;
+    let realkidFailedCount = 0;
+
     for (const item of this.history) {
-      if (item.status === 'success') successCount += 1;
-      else if (item.status === 'failed') failedCount += 1;
+      if (item.target === 'realkid') {
+        if (item.status === 'success') realkidSuccessCount += 1;
+        else if (item.status === 'failed') realkidFailedCount += 1;
+      } else {
+        if (item.status === 'success') successCount += 1;
+        else if (item.status === 'failed') failedCount += 1;
+      }
     }
+
+    const clonePanel = (p: BananaRedeemPanelInfo | null): BananaRedeemPanelInfo | null =>
+      p
+        ? {
+            ...p,
+            buttons: { ...p.buttons },
+            allButtons: [...p.allButtons],
+            slashCommand: p.slashCommand ? { ...p.slashCommand } : undefined,
+          }
+        : null;
+
     return {
       enabled: cfg.enabled,
+      realkidEnabled: cfg.realkidEnabled,
       busy: this.busy,
       queueLength: this.queue.length,
-      panel: this.panel ? { ...this.panel, buttons: { ...this.panel.buttons } } : null,
+      panel: clonePanel(this.panels.banana),
+      realkidPanel: clonePanel(this.panels.realkid),
       triedCount: this.triedCodes.size,
       successCount,
       failedCount,
-      lastError: this.lastError,
+      realkidSuccessCount,
+      realkidFailedCount,
+      lastError: this.lastErrors.banana,
+      realkidLastError: this.lastErrors.realkid,
       history: [...this.history],
     };
   }
@@ -300,35 +449,32 @@ export class BananaRedeemService {
   public clearHistory() {
     this.history = [];
     this.triedCodes.clear();
-    this.lastError = null;
+    this.lastErrors = { banana: null, realkid: null };
     this.deps.onStateChange();
   }
 
-  private rememberTriedCode(code: string) {
-    const norm = code.trim().toLowerCase();
-    if (!norm) return;
-    if (this.triedCodes.size >= 1000) {
+  private rememberTriedCode(target: RedeemTargetId, code: string) {
+    const norm = `${target}:${code.trim().toLowerCase()}`;
+    if (this.triedCodes.size >= 1500) {
       const oldest = this.triedCodes.values().next().value;
       if (oldest) this.triedCodes.delete(oldest);
     }
     this.triedCodes.add(norm);
   }
 
+  private hasTriedCode(target: RedeemTargetId, code: string): boolean {
+    return this.triedCodes.has(`${target}:${code.trim().toLowerCase()}`);
+  }
+
   private parsePanelMessage(
+    target: RedeemTargetId,
     msg: {
       id?: string;
       channel_id?: string;
       application_id?: string;
       author?: { id?: string; username?: string; bot?: boolean };
       embeds?: Array<{ title?: string; description?: string }>;
-      components?: Array<{
-        type?: number;
-        components?: Array<{
-          type?: number;
-          custom_id?: string;
-          label?: string;
-        }>;
-      }>;
+      components?: unknown[];
     },
     guildId: string,
     channelId: string,
@@ -336,41 +482,137 @@ export class BananaRedeemService {
   ): BananaRedeemPanelInfo | null {
     if (!msg?.id || !Array.isArray(msg.components)) return null;
 
+    const rawButtons: Array<{ customId: string; label: string }> = [];
+    collectButtonsRecursive(msg.components, rawButtons);
+    if (rawButtons.length === 0) return null;
+
     const buttons: BananaPanelButtons = {};
-    for (const row of msg.components) {
-      if (!Array.isArray(row?.components)) continue;
-      for (const comp of row.components) {
-        if (comp?.type !== 2 || !comp.custom_id) continue;
-        const kind = classifyButtonLabel(comp.label || '', comp.custom_id);
-        if (kind && !buttons[kind]) {
-          buttons[kind] = {
-            customId: comp.custom_id,
-            label: comp.label || kind,
-          };
-        }
+    const allButtons: DiscoveredPanelButton[] = [];
+
+    for (const rawBtn of rawButtons) {
+      const classified = classifyButtonLabel(rawBtn.label, rawBtn.customId);
+      const kind: BananaButtonType = classified || 'auto_first';
+      allButtons.push({
+        customId: rawBtn.customId,
+        label: rawBtn.label,
+        kind,
+      });
+      if (classified && !buttons[classified]) {
+        buttons[classified] = {
+          customId: rawBtn.customId,
+          label: rawBtn.label,
+        };
       }
     }
 
-    if (!buttons.redeem && !buttons.redeem_temp && !buttons.redeem_hwid) {
-      return null;
+    if (target === 'banana') {
+      if (!buttons.redeem && !buttons.redeem_temp && !buttons.redeem_hwid) {
+        return null;
+      }
+    } else {
+      // For RealKid, prioritize any button whose label/custom_id mentions redeem/key/claim/prem, else allow first button
+      if (!buttons.redeem && allButtons.length > 0) {
+        const preferred =
+          allButtons.find((b) => /redeem|key|claim|prem|script|nhập/i.test(`${b.label} ${b.customId}`)) ||
+          allButtons[0];
+        buttons.redeem = { customId: preferred.customId, label: preferred.label };
+      }
+      if (!buttons.redeem) return null;
     }
 
     const appId = msg.application_id || msg.author?.id || '';
     if (!appId) return null;
 
     return {
+      target,
       guildId,
       channelId,
       channelName,
       messageId: msg.id,
       applicationId: appId,
-      botUsername: msg.author?.username || 'BananaBot',
+      botUsername: msg.author?.username || (target === 'realkid' ? 'RealKidBot' : 'BananaBot'),
+      mode: 'button_modal',
       buttons,
+      allButtons,
       discoveredAt: Date.now(),
     };
   }
 
-  private async inspectChannelForPanel(channelId: string): Promise<BananaRedeemPanelInfo | null> {
+  private async discoverSlashRedeemInGuild(
+    guildId: string,
+    channelId: string,
+    channelName?: string
+  ): Promise<BananaRedeemPanelInfo | null> {
+    if (!guildId) return null;
+    const res = await fetch(`${DISCORD_API_BASE}/guilds/${guildId}/application-command-index`, {
+      method: 'GET',
+      headers: this.deps.getHeaders(),
+    }).catch(() => null);
+    if (!res || !res.ok) return null;
+
+    const data = (await res.json()) as {
+      application_commands?: Array<{
+        id?: string;
+        version?: string;
+        name?: string;
+        type?: number;
+        application_id?: string;
+        options?: Array<{ name?: string; type?: number; required?: boolean }>;
+      }>;
+      applications?: Array<{ id?: string; name?: string }>;
+    };
+
+    const cmds = Array.isArray(data.application_commands) ? data.application_commands : [];
+    const apps = new Map<string, string>();
+    for (const a of data.applications || []) {
+      if (a.id && a.name) apps.set(a.id, a.name);
+    }
+
+    const matches = cmds
+      .filter((c) => c.type === 1 && c.id && c.version && c.application_id && c.name)
+      .filter((c) => /redeem|claim|whitelist|key/i.test(c.name || ''))
+      .sort((a, b) => {
+        const aApp = (apps.get(a.application_id!) || '').toLowerCase();
+        const bApp = (apps.get(b.application_id!) || '').toLowerCase();
+        const aScore = (a.name === 'redeem' ? 2 : 0) + (aApp.includes('realkid') || aApp.includes('real') ? 3 : 0);
+        const bScore = (b.name === 'redeem' ? 2 : 0) + (bApp.includes('realkid') || bApp.includes('real') ? 3 : 0);
+        return bScore - aScore;
+      });
+
+    const picked = matches[0];
+    if (!picked) return null;
+
+    const strOpt =
+      (picked.options || []).find((o) => o.type === 3 && /key|code|token|license/i.test(o.name || '')) ||
+      (picked.options || []).find((o) => o.type === 3) ||
+      picked.options?.[0];
+
+    return {
+      target: 'realkid',
+      guildId,
+      channelId,
+      channelName,
+      messageId: '',
+      applicationId: picked.application_id!,
+      botUsername: apps.get(picked.application_id!) || 'RealKidBot',
+      mode: 'slash_command',
+      buttons: {},
+      allButtons: [],
+      slashCommand: {
+        id: picked.id!,
+        version: picked.version!,
+        name: picked.name!,
+        applicationId: picked.application_id!,
+        optionName: strOpt?.name || 'key',
+      },
+      discoveredAt: Date.now(),
+    };
+  }
+
+  private async inspectChannelForPanel(
+    target: RedeemTargetId,
+    channelId: string
+  ): Promise<BananaRedeemPanelInfo | null> {
     const token = this.deps.getToken();
     if (!token || !channelId) return null;
 
@@ -396,71 +638,89 @@ export class BananaRedeemService {
       headers: this.deps.getHeaders(),
     }).catch(() => null);
 
-    if (!msgRes || !msgRes.ok) {
-      return null;
-    }
-
-    const messages = (await msgRes.json()) as Array<{
-      id?: string;
-      channel_id?: string;
-      application_id?: string;
-      author?: { id?: string; username?: string; bot?: boolean };
-      embeds?: Array<{ title?: string; description?: string }>;
-      components?: Array<{
-        type?: number;
-        components?: Array<{ type?: number; custom_id?: string; label?: string }>;
+    if (msgRes && msgRes.ok) {
+      const messages = (await msgRes.json()) as Array<{
+        id?: string;
+        channel_id?: string;
+        application_id?: string;
+        author?: { id?: string; username?: string; bot?: boolean };
+        embeds?: Array<{ title?: string; description?: string }>;
+        components?: unknown[];
       }>;
-    }>;
 
-    // Prefer messages with Banana embeds or BananaBot author
-    const sorted = [...messages].sort((a, b) => {
-      const aScore =
-        ((a.author?.username || '').toLowerCase().includes('banana') ? 2 : 0) +
-        (extractEmbedText(a.embeds).toLowerCase().includes('banana') ? 2 : 0);
-      const bScore =
-        ((b.author?.username || '').toLowerCase().includes('banana') ? 2 : 0) +
-        (extractEmbedText(b.embeds).toLowerCase().includes('banana') ? 2 : 0);
-      return bScore - aScore;
-    });
+      const keyword = target === 'realkid' ? 'real' : 'banana';
+      const sorted = [...messages].sort((a, b) => {
+        const aScore =
+          ((a.author?.username || '').toLowerCase().includes(keyword) ? 2 : 0) +
+          (extractEmbedText(a.embeds).toLowerCase().includes(keyword) ? 2 : 0) +
+          (extractEmbedText(a.embeds).toLowerCase().includes('redeem') ? 1 : 0);
+        const bScore =
+          ((b.author?.username || '').toLowerCase().includes(keyword) ? 2 : 0) +
+          (extractEmbedText(b.embeds).toLowerCase().includes(keyword) ? 2 : 0) +
+          (extractEmbedText(b.embeds).toLowerCase().includes('redeem') ? 1 : 0);
+        return bScore - aScore;
+      });
 
-    for (const m of sorted) {
-      const parsed = this.parsePanelMessage(m, guildId, channelId, channelName);
-      if (parsed) {
-        return parsed;
+      for (const m of sorted) {
+        const parsed = this.parsePanelMessage(target, m, guildId, channelId, channelName);
+        if (parsed) {
+          return parsed;
+        }
       }
     }
+
+    // Fallback for RealKid if the redeem channel uses /redeem slash command instead of a button panel
+    if (target === 'realkid' && guildId) {
+      const slashPanel = await this.discoverSlashRedeemInGuild(guildId, channelId, channelName);
+      if (slashPanel) return slashPanel;
+    }
+
     return null;
   }
 
-  public async discoverPanel(targetIdRaw?: string): Promise<BananaRedeemPanelInfo> {
+  public async discoverPanel(targetIdRaw?: string, target: RedeemTargetId = 'banana'): Promise<BananaRedeemPanelInfo> {
     const token = this.deps.getToken();
     if (!token) {
-      throw new Error('Cần xác thực Discord Token trước khi dò #member-panel.');
+      throw new Error('Cần xác thực Discord Token trước khi dò panel Redeem.');
     }
 
     const cfg = this.deps.getConfig();
+    const configuredChannel =
+      target === 'realkid' ? cfg.realkidPanelChannelId.trim() : cfg.panelChannelId.trim();
     const cleaned = (targetIdRaw || '').replace(/[<#>]/g, '').trim();
+    const labelName = target === 'realkid' ? 'RealKid' : 'Banana';
 
-    // 1. If explicit ID passed, test whether it's a channel first, or a guild containing #member-panel
-    if (cleaned) {
-      const asChannel = await this.inspectChannelForPanel(cleaned);
-      if (asChannel) {
-        this.panel = asChannel;
-        this.lastError = null;
+    const savePanel = (found: BananaRedeemPanelInfo, fallbackGuild = '') => {
+      this.panels[target] = found;
+      this.lastErrors[target] = null;
+      if (target === 'realkid') {
         this.deps.updateConfig({
-          panelChannelId: asChannel.channelId,
-          panelGuildId: asChannel.guildId,
+          realkidPanelChannelId: found.channelId,
+          realkidPanelGuildId: found.guildId || fallbackGuild,
         });
-        this.deps.onLog(
-          'success',
-          'Banana',
-          `Đã tìm thấy panel BananaBot tại #${asChannel.channelName || asChannel.channelId} (msg ${asChannel.messageId})`
-        );
-        this.deps.onStateChange();
+      } else {
+        this.deps.updateConfig({
+          panelChannelId: found.channelId,
+          panelGuildId: found.guildId || fallbackGuild,
+        });
+      }
+      this.deps.onLog(
+        'success',
+        labelName,
+        found.mode === 'slash_command'
+          ? `Đã nhận diện lệnh /${found.slashCommand?.name} tại #${found.channelName || found.channelId}`
+          : `Đã tìm thấy panel ${found.botUsername} tại #${found.channelName || found.channelId} (${found.allButtons.length} nút)`
+      );
+      this.deps.onStateChange();
+    };
+
+    if (cleaned) {
+      const asChannel = await this.inspectChannelForPanel(target, cleaned);
+      if (asChannel) {
+        savePanel(asChannel);
         return asChannel;
       }
 
-      // Check if cleaned is a Guild ID -> list channels and look for #member-panel / banana-panel:member
       const gChRes = await fetch(`${DISCORD_API_BASE}/guilds/${cleaned}/channels`, {
         method: 'GET',
         headers: this.deps.getHeaders(),
@@ -475,88 +735,52 @@ export class BananaRedeemService {
         }>;
         const prioritized = channels
           .filter((c) => c.type === 0 || c.type === 5)
-          .sort((a, b) => {
-            const aMatch =
-              (a.topic || '').toLowerCase().includes('banana-panel:member') ||
-              (a.name || '').toLowerCase().includes('member-panel')
-                ? 1
-                : 0;
-            const bMatch =
-              (b.topic || '').toLowerCase().includes('banana-panel:member') ||
-              (b.name || '').toLowerCase().includes('member-panel')
-                ? 1
-                : 0;
-            return bMatch - aMatch;
-          })
-          .filter(
-            (c) =>
-              (c.topic || '').toLowerCase().includes('banana-panel') ||
-              (c.name || '').toLowerCase().includes('member-panel') ||
-              (c.name || '').toLowerCase().includes('panel')
-          );
+          .filter((c) => {
+            const n = (c.name || '').toLowerCase();
+            const t = (c.topic || '').toLowerCase();
+            if (target === 'realkid') {
+              return n.includes('redeem') || n.includes('panel') || n.includes('claim') || n.includes('key');
+            }
+            return t.includes('banana-panel') || n.includes('member-panel') || n.includes('panel');
+          });
 
         for (const ch of prioritized) {
-          const found = await this.inspectChannelForPanel(ch.id);
+          const found = await this.inspectChannelForPanel(target, ch.id);
           if (found) {
-            this.panel = found;
-            this.lastError = null;
-            this.deps.updateConfig({
-              panelChannelId: found.channelId,
-              panelGuildId: found.guildId || cleaned,
-            });
-            this.deps.onLog(
-              'success',
-              'Banana',
-              `Đã dò ra #${found.channelName || found.channelId} trong server ${cleaned}.`
-            );
-            this.deps.onStateChange();
+            savePanel(found, cleaned);
             return found;
           }
         }
       }
 
       throw new Error(
-        `Không tìm thấy nút Redeem Code của BananaBot trong ID ${cleaned}. Hãy dán đúng Channel ID của #member-panel hoặc Guild ID của server Banana Hub.`
+        `Không tìm thấy nút/lệnh Redeem của ${labelName} trong ID ${cleaned}.`
       );
     }
 
-    // 2. Try configured panelChannelId first
-    if (cfg.panelChannelId.trim()) {
-      const found = await this.inspectChannelForPanel(cfg.panelChannelId.trim());
+    if (configuredChannel) {
+      const found = await this.inspectChannelForPanel(target, configuredChannel);
       if (found) {
-        this.panel = found;
-        this.lastError = null;
-        if (found.guildId && found.guildId !== cfg.panelGuildId) {
-          this.deps.updateConfig({ panelGuildId: found.guildId });
-        }
-        this.deps.onStateChange();
+        savePanel(found);
         return found;
       }
     }
 
-    // 3. Scan gateway-cached channels matching member-panel / banana-panel:member
-    const candidates = this.deps.getKnownPanelCandidateChannels();
-    for (const cand of candidates) {
-      const found = await this.inspectChannelForPanel(cand.channelId);
-      if (found) {
-        this.panel = found;
-        this.lastError = null;
-        this.deps.updateConfig({
-          panelChannelId: found.channelId,
-          panelGuildId: found.guildId || cand.guildId || '',
-        });
-        this.deps.onLog(
-          'success',
-          'Banana',
-          `Tự động dò thấy #${found.channelName || found.channelId} (BananaBot app ${found.applicationId}).`
-        );
-        this.deps.onStateChange();
-        return found;
+    if (target === 'banana') {
+      const candidates = this.deps.getKnownPanelCandidateChannels();
+      for (const cand of candidates) {
+        const found = await this.inspectChannelForPanel('banana', cand.channelId);
+        if (found) {
+          savePanel(found, cand.guildId || '');
+          return found;
+        }
       }
     }
 
     throw new Error(
-      'Chưa tìm thấy kênh #member-panel. Hãy copy Channel ID của #member-panel dán vào cấu hình rồi bấm Dò Panel.'
+      target === 'realkid'
+        ? 'Chưa tìm thấy panel Redeem RealKid. Hãy kiểm tra quyền xem kênh 1537039107501596714.'
+        : 'Chưa tìm thấy kênh #member-panel Banana. Hãy dán Channel ID vào rồi bấm Dò Panel.'
     );
   }
 
@@ -574,7 +798,7 @@ export class BananaRedeemService {
     };
     if (!msg?.channel_id) return;
 
-    // 1. Check if this message is BananaBot's ephemeral / channel reply to our active redeem submission
+    // 1. Capture bot's ephemeral / channel reply to active submission
     const isEphemeral = typeof msg.flags === 'number' && (msg.flags & 64) === 64;
     const replyText = [msg.content || '', extractEmbedText(msg.embeds)].filter(Boolean).join('\n').trim();
     if (replyText && this.pendingOutcomes.size > 0) {
@@ -591,61 +815,102 @@ export class BananaRedeemService {
       }
     }
 
-    // 2. Otherwise inspect for leaked/public redeem keys
     const cfg = this.deps.getConfig();
-    if (!cfg.enabled) return;
+    if (!cfg.enabled && !cfg.realkidEnabled) return;
 
     const selfId = this.deps.getSelfUserId();
     if (selfId && msg.author?.id === selfId) return;
     if (!cfg.allowBotMessages && msg.author?.bot) return;
 
-    // Never auto-scrape inside #member-panel if it's from BananaBot itself
-    if (this.panel && msg.channel_id === this.panel.channelId && msg.author?.id === this.panel.applicationId) {
-      return;
-    }
-
-    // Filter watched guilds / channels if user set them
-    const watchGuilds = parseIdList(cfg.watchGuildIds);
-    if (watchGuilds.size > 0 && (!msg.guild_id || !watchGuilds.has(msg.guild_id))) {
-      return;
-    }
-    const watchChannels = parseIdList(cfg.watchChannelIds);
-    if (watchChannels.size > 0 && !watchChannels.has(msg.channel_id)) {
-      return;
-    }
-
     const fullText = [msg.content || '', extractEmbedText(msg.embeds)].filter(Boolean).join('\n');
-    const candidates = extractCandidateCodes(fullText, cfg.customRegex);
-    if (candidates.length === 0) return;
+    if (!fullText.trim()) return;
 
     const meta = this.deps.resolveChannelMeta(msg.channel_id);
     const authorName = msg.author?.global_name || msg.author?.username || 'unknown';
 
-    for (const code of candidates) {
-      const norm = code.toLowerCase();
-      if (this.triedCodes.has(norm)) continue;
-      this.rememberTriedCode(code);
+    // 2. Check RealKid keys (RKPREM-...)
+    if (cfg.realkidEnabled) {
+      const rkPanel = this.panels.realkid;
+      const isRkPanelBot = rkPanel && msg.channel_id === rkPanel.channelId && msg.author?.id === rkPanel.applicationId;
+      const rkGuilds = parseIdList(cfg.realkidWatchGuildIds);
+      const rkChannels = parseIdList(cfg.realkidWatchChannelIds);
+      const rkScopeOk =
+        !isRkPanelBot &&
+        (rkGuilds.size === 0 || (msg.guild_id ? rkGuilds.has(msg.guild_id) : false)) &&
+        (rkChannels.size === 0 || rkChannels.has(msg.channel_id));
 
-      this.deps.onLog(
-        'info',
-        'Banana',
-        `Phát hiện key "${code}" từ @${msg.author?.username || authorName} tại ${
-          meta.channelName ? `#${meta.channelName}` : msg.channel_id
-        } -> Đưa vào hàng đợi Redeem.`
-      );
+      if (rkScopeOk) {
+        const rkCodes = extractRealKidCodes(fullText, cfg.realkidCustomRegex);
+        for (const code of rkCodes) {
+          if (this.hasTriedCode('realkid', code)) continue;
+          this.rememberTriedCode('realkid', code);
 
-      this.enqueueJob({
-        code,
-        buttonType: cfg.buttonType || 'redeem',
-        sourceType: 'auto',
-        authorUsername: msg.author?.username || authorName,
-        authorId: msg.author?.id,
-        channelId: msg.channel_id,
-        channelName: meta.channelName,
-        guildId: msg.guild_id || meta.guildId,
-        guildName: meta.guildName,
-        messageSnippet: fullText.replace(/\s+/g, ' ').slice(0, 140),
-      });
+          this.deps.onLog(
+            'info',
+            'RealKid',
+            `Phát hiện key "${code}" từ @${msg.author?.username || authorName} tại ${
+              meta.channelName ? `#${meta.channelName}` : msg.channel_id
+            } -> Đưa vào hàng đợi Redeem.`
+          );
+
+          this.enqueueJob({
+            target: 'realkid',
+            code,
+            buttonType: 'redeem',
+            customIdOverride: cfg.realkidButtonCustomId || undefined,
+            sourceType: 'auto',
+            authorUsername: msg.author?.username || authorName,
+            authorId: msg.author?.id,
+            channelId: msg.channel_id,
+            channelName: meta.channelName,
+            guildId: msg.guild_id || meta.guildId,
+            guildName: meta.guildName,
+            messageSnippet: fullText.replace(/\s+/g, ' ').slice(0, 140),
+          });
+        }
+      }
+    }
+
+    // 3. Check Banana Hub keys (6064479b)
+    if (cfg.enabled) {
+      const bPanel = this.panels.banana;
+      const isBPanelBot = bPanel && msg.channel_id === bPanel.channelId && msg.author?.id === bPanel.applicationId;
+      const bGuilds = parseIdList(cfg.watchGuildIds);
+      const bChannels = parseIdList(cfg.watchChannelIds);
+      const bScopeOk =
+        !isBPanelBot &&
+        (bGuilds.size === 0 || (msg.guild_id ? bGuilds.has(msg.guild_id) : false)) &&
+        (bChannels.size === 0 || bChannels.has(msg.channel_id));
+
+      if (bScopeOk) {
+        const bCodes = extractBananaCodes(fullText, cfg.customRegex);
+        for (const code of bCodes) {
+          if (this.hasTriedCode('banana', code)) continue;
+          this.rememberTriedCode('banana', code);
+
+          this.deps.onLog(
+            'info',
+            'Banana',
+            `Phát hiện key "${code}" từ @${msg.author?.username || authorName} tại ${
+              meta.channelName ? `#${meta.channelName}` : msg.channel_id
+            } -> Đưa vào hàng đợi Redeem.`
+          );
+
+          this.enqueueJob({
+            target: 'banana',
+            code,
+            buttonType: cfg.buttonType || 'redeem',
+            sourceType: 'auto',
+            authorUsername: msg.author?.username || authorName,
+            authorId: msg.author?.id,
+            channelId: msg.channel_id,
+            channelName: meta.channelName,
+            guildId: msg.guild_id || meta.guildId,
+            guildName: meta.guildName,
+            messageSnippet: fullText.replace(/\s+/g, ' ').slice(0, 140),
+          });
+        }
+      }
     }
   }
 
@@ -680,7 +945,6 @@ export class BananaRedeemService {
   public handleInteractionSuccess(raw: unknown) {
     const evt = raw as { nonce?: string };
     if (!evt?.nonce) return;
-    // Let ephemeral MESSAGE_CREATE have 900ms to arrive before resolving outcome as silent success
     const waiter = this.pendingOutcomes.get(evt.nonce);
     if (waiter) {
       clearTimeout(waiter.timer);
@@ -720,8 +984,10 @@ export class BananaRedeemService {
   }
 
   public async redeemNow(params: {
+    target?: RedeemTargetId;
     code: string;
     buttonType?: BananaButtonType;
+    customIdOverride?: string;
     sourceType?: 'manual' | 'command';
     authorUsername?: string;
     channelId?: string;
@@ -730,14 +996,20 @@ export class BananaRedeemService {
     if (!cleanCode) {
       throw new Error('Vui lòng nhập mã code để redeem.');
     }
+
+    const target: RedeemTargetId =
+      params.target || (/^RK[A-Z0-9]*-/i.test(cleanCode) ? 'realkid' : 'banana');
+
     const cfg = this.deps.getConfig();
-    this.rememberTriedCode(cleanCode);
+    this.rememberTriedCode(target, cleanCode);
     const meta = params.channelId ? this.deps.resolveChannelMeta(params.channelId) : {};
 
     return new Promise<BananaRedeemHistoryItem>((resolve, reject) => {
       this.enqueueJob({
+        target,
         code: cleanCode,
-        buttonType: params.buttonType || cfg.buttonType || 'redeem',
+        buttonType: params.buttonType || (target === 'banana' ? cfg.buttonType || 'redeem' : 'redeem'),
+        customIdOverride: params.customIdOverride || (target === 'realkid' ? cfg.realkidButtonCustomId || undefined : undefined),
         sourceType: params.sourceType || 'manual',
         authorUsername: params.authorUsername || 'Manual',
         channelId: params.channelId,
@@ -751,8 +1023,8 @@ export class BananaRedeemService {
   }
 
   private enqueueJob(job: QueuedRedeemJob) {
-    if (this.queue.length >= 25) {
-      const err = new Error('Hàng đợi Banana Redeem đã đầy (25 code).');
+    if (this.queue.length >= 30) {
+      const err = new Error('Hàng đợi Auto-Redeem đã đầy (30 code).');
       job.reject?.(err);
       return;
     }
@@ -771,14 +1043,16 @@ export class BananaRedeemService {
     try {
       while (this.queue.length > 0) {
         const job = this.queue.shift()!;
+        const logSource = job.target === 'realkid' ? 'RealKid' : 'Banana';
         try {
           const item = await this.executeRedeemJob(job);
           job.resolve?.(item);
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          this.lastError = errMsg;
+          this.lastErrors[job.target] = errMsg;
           const failItem: BananaRedeemHistoryItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            target: job.target,
             code: job.code,
             buttonType: job.buttonType,
             status: 'failed',
@@ -795,7 +1069,7 @@ export class BananaRedeemService {
             finishedAt: Date.now(),
           };
           this.pushHistory(failItem);
-          this.deps.onLog('error', 'Banana', `Redeem "${job.code}" lỗi: ${errMsg}`);
+          this.deps.onLog('error', logSource, `Redeem "${job.code}" lỗi: ${errMsg}`);
           job.reject?.(err instanceof Error ? err : new Error(errMsg));
         }
 
@@ -811,13 +1085,13 @@ export class BananaRedeemService {
 
   private pushHistory(item: BananaRedeemHistoryItem) {
     this.history.unshift(item);
-    if (this.history.length > 50) {
-      this.history.length = 50;
+    if (this.history.length > 60) {
+      this.history.length = 60;
     }
     this.deps.onStateChange();
   }
 
-  private async postInteraction(payload: Record<string, unknown>): Promise<void> {
+  private async postInteraction(target: RedeemTargetId, payload: Record<string, unknown>): Promise<void> {
     const send = () =>
       fetch(`${DISCORD_API_BASE}/interactions`, {
         method: 'POST',
@@ -836,8 +1110,7 @@ export class BananaRedeemService {
     if (!res.ok && res.status !== 204) {
       const txt = await res.text().catch(() => '');
       if (res.status === 404 || res.status === 400) {
-        // Panel message may have changed or rotated -> invalidate cache so next attempt re-discovers
-        this.panel = null;
+        this.panels[target] = null;
       }
       throw new Error(`Discord Interaction API (${res.status}): ${txt.slice(0, 140)}`);
     }
@@ -846,7 +1119,6 @@ export class BananaRedeemService {
   private buildModalSubmitComponents(modal: RawModalPayload, code: string): Array<Record<string, unknown>> {
     const rows = Array.isArray(modal.components) ? modal.components : [];
     for (const row of rows) {
-      // Components V2 Label wrapper (type 18)
       if (row?.type === 18 && row.component?.type === 4 && row.component.custom_id) {
         return [
           {
@@ -860,7 +1132,6 @@ export class BananaRedeemService {
           },
         ];
       }
-      // Classic ActionRow wrapper (type 1)
       if (Array.isArray(row?.components)) {
         for (const comp of row.components) {
           if (comp?.type === 4 && comp.custom_id) {
@@ -880,7 +1151,7 @@ export class BananaRedeemService {
         }
       }
     }
-    throw new Error('Modal của BananaBot không chứa ô nhập TextInput hợp lệ.');
+    throw new Error('Modal không chứa ô nhập TextInput hợp lệ.');
   }
 
   private async executeRedeemJob(job: QueuedRedeemJob): Promise<BananaRedeemHistoryItem> {
@@ -890,23 +1161,19 @@ export class BananaRedeemService {
       throw new Error('Gateway chưa kết nối (thiếu session_id). Hãy Khởi chạy bot trước.');
     }
 
-    if (!this.panel || Date.now() - this.panel.discoveredAt > 30 * 60 * 1000) {
-      await this.discoverPanel(this.deps.getConfig().panelChannelId || undefined);
-    }
+    const cfg = this.deps.getConfig();
+    const configuredChannel =
+      job.target === 'realkid' ? cfg.realkidPanelChannelId.trim() : cfg.panelChannelId.trim();
+    const logSource = job.target === 'realkid' ? 'RealKid' : 'Banana';
 
-    const panel = this.panel!;
-    const button =
-      panel.buttons[job.buttonType] ||
-      panel.buttons.redeem ||
-      panel.buttons.redeem_temp ||
-      panel.buttons.redeem_hwid;
-
-    if (!button) {
-      throw new Error('Không tìm thấy nút Redeem Code trên panel BananaBot.');
+    let panel = this.panels[job.target];
+    if (!panel || Date.now() - panel.discoveredAt > 30 * 60 * 1000) {
+      panel = await this.discoverPanel(configuredChannel || undefined, job.target);
     }
 
     const historyItem: BananaRedeemHistoryItem = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      target: job.target,
       code: job.code,
       buttonType: job.buttonType,
       status: 'pending',
@@ -918,86 +1185,156 @@ export class BananaRedeemService {
       guildId: job.guildId,
       guildName: job.guildName,
       messageSnippet: job.messageSnippet,
-      botReply: 'Đang bấm nút Redeem Code...',
+      botReply: `Đang thực thi redeem (${logSource})...`,
       createdAt: Date.now(),
     };
     this.pushHistory(historyItem);
 
-    // 1. Click button (type: 3) and wait for INTERACTION_MODAL_CREATE
-    const clickNonce = this.nextNonce();
-    const modalPromise = new Promise<RawModalPayload>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingModals.delete(clickNonce);
-        reject(new Error('Hết thời gian chờ BananaBot mở Modal nhập code (9s).'));
-      }, 9000);
-      this.pendingModals.set(clickNonce, {
-        nonce: clickNonce,
-        applicationId: panel.applicationId,
-        channelId: panel.channelId,
-        resolve,
-        reject,
-        timer,
+    let actionLabel = 'Redeem';
+    let reply: string | null = null;
+
+    if (panel.mode === 'slash_command' && panel.slashCommand) {
+      const cmd = panel.slashCommand;
+      actionLabel = `/${cmd.name}`;
+      const submitNonce = this.nextNonce();
+      this.activeSubmitNonce = submitNonce;
+      const outcomePromise = new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingOutcomes.delete(submitNonce);
+          resolve(null);
+        }, 7000);
+        this.pendingOutcomes.set(submitNonce, {
+          nonce: submitNonce,
+          applicationId: cmd.applicationId,
+          channelId: panel!.channelId,
+          resolve,
+          timer,
+        });
       });
-    });
 
-    await this.postInteraction({
-      type: 3,
-      nonce: clickNonce,
-      guild_id: panel.guildId || undefined,
-      channel_id: panel.channelId,
-      message_flags: 0,
-      message_id: panel.messageId,
-      application_id: panel.applicationId,
-      session_id: sessionId,
-      data: {
-        component_type: 2,
-        custom_id: button.customId,
-      },
-    });
-
-    const modal = await modalPromise;
-    historyItem.botReply = 'Đã mở Modal, đang gửi code...';
-    this.deps.onStateChange();
-
-    // 2. Submit modal (type: 5) and listen for ephemeral reply / interaction ack
-    const submitNonce = this.nextNonce();
-    this.activeSubmitNonce = submitNonce;
-    const outcomePromise = new Promise<string | null>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pendingOutcomes.delete(submitNonce);
-        resolve(null);
-      }, 6500);
-      this.pendingOutcomes.set(submitNonce, {
+      await this.postInteraction(job.target, {
+        type: 2,
+        application_id: cmd.applicationId,
+        guild_id: panel.guildId || undefined,
+        channel_id: panel.channelId,
+        session_id: sessionId,
         nonce: submitNonce,
-        applicationId: panel.applicationId,
-        channelId: panel.channelId,
-        resolve,
-        timer,
+        data: {
+          version: cmd.version,
+          id: cmd.id,
+          name: cmd.name,
+          type: 1,
+          options: [
+            {
+              type: 3,
+              name: cmd.optionName || 'key',
+              value: job.code,
+            },
+          ],
+        },
       });
-    });
 
-    const modalComponents = this.buildModalSubmitComponents(modal, job.code);
-    await this.postInteraction({
-      type: 5,
-      nonce: submitNonce,
-      guild_id: panel.guildId || undefined,
-      channel_id: panel.channelId,
-      application_id: panel.applicationId,
-      session_id: sessionId,
-      data: {
-        id: modal.id,
-        custom_id: modal.custom_id,
-        components: modalComponents,
-      },
-    });
+      reply = await outcomePromise;
+      if (this.activeSubmitNonce === submitNonce) {
+        this.activeSubmitNonce = null;
+      }
+    } else {
+      const overrideBtn = job.customIdOverride
+        ? panel.allButtons.find((b) => b.customId === job.customIdOverride) || {
+            customId: job.customIdOverride,
+            label: 'Custom Button',
+          }
+        : null;
 
-    const reply = await outcomePromise;
-    if (this.activeSubmitNonce === submitNonce) {
-      this.activeSubmitNonce = null;
+      const button =
+        overrideBtn ||
+        panel.buttons[job.buttonType] ||
+        panel.buttons.redeem ||
+        panel.buttons.redeem_temp ||
+        panel.buttons.redeem_hwid ||
+        panel.allButtons[0];
+
+      if (!button) {
+        throw new Error(`Không tìm thấy nút Redeem trên panel ${logSource}.`);
+      }
+      actionLabel = button.label;
+
+      // 1. Click button (type: 3) -> wait for INTERACTION_MODAL_CREATE
+      const clickNonce = this.nextNonce();
+      const modalPromise = new Promise<RawModalPayload>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingModals.delete(clickNonce);
+          reject(new Error(`Hết thời gian chờ ${panel?.botUsername || logSource} mở Modal (9s).`));
+        }, 9000);
+        this.pendingModals.set(clickNonce, {
+          nonce: clickNonce,
+          applicationId: panel!.applicationId,
+          channelId: panel!.channelId,
+          resolve,
+          reject,
+          timer,
+        });
+      });
+
+      await this.postInteraction(job.target, {
+        type: 3,
+        nonce: clickNonce,
+        guild_id: panel.guildId || undefined,
+        channel_id: panel.channelId,
+        message_flags: 0,
+        message_id: panel.messageId,
+        application_id: panel.applicationId,
+        session_id: sessionId,
+        data: {
+          component_type: 2,
+          custom_id: button.customId,
+        },
+      });
+
+      const modal = await modalPromise;
+      historyItem.botReply = 'Đã mở Modal, đang gửi code...';
+      this.deps.onStateChange();
+
+      // 2. Submit modal (type: 5) -> capture ephemeral reply
+      const submitNonce = this.nextNonce();
+      this.activeSubmitNonce = submitNonce;
+      const outcomePromise = new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingOutcomes.delete(submitNonce);
+          resolve(null);
+        }, 6500);
+        this.pendingOutcomes.set(submitNonce, {
+          nonce: submitNonce,
+          applicationId: panel!.applicationId,
+          channelId: panel!.channelId,
+          resolve,
+          timer,
+        });
+      });
+
+      const modalComponents = this.buildModalSubmitComponents(modal, job.code);
+      await this.postInteraction(job.target, {
+        type: 5,
+        nonce: submitNonce,
+        guild_id: panel.guildId || undefined,
+        channel_id: panel.channelId,
+        application_id: panel.applicationId,
+        session_id: sessionId,
+        data: {
+          id: modal.id,
+          custom_id: modal.custom_id,
+          components: modalComponents,
+        },
+      });
+
+      reply = await outcomePromise;
+      if (this.activeSubmitNonce === submitNonce) {
+        this.activeSubmitNonce = null;
+      }
     }
 
     historyItem.finishedAt = Date.now();
-    this.lastError = null;
+    this.lastErrors[job.target] = null;
 
     if (reply) {
       historyItem.botReply = reply;
@@ -1024,13 +1361,14 @@ export class BananaRedeemService {
           lower.includes('whitelist') ||
           lower.includes('granted') ||
           lower.includes('activated') ||
+          lower.includes('premium') ||
           lower.includes('thành công') ||
           lower.includes('key:'));
 
       historyItem.status = looksSuccess ? 'success' : looksFailed ? 'failed' : 'submitted';
     } else {
       historyItem.status = 'submitted';
-      historyItem.botReply = 'Đã gửi Modal thành công (BananaBot không trả về nội dung ephemeral).';
+      historyItem.botReply = `Đã gửi (${actionLabel}) thành công (Bot không trả về nội dung ephemeral).`;
     }
 
     const logLevel =
@@ -1041,8 +1379,8 @@ export class BananaRedeemService {
         : 'info';
     this.deps.onLog(
       logLevel,
-      'Banana',
-      `[${button.label}] Code "${job.code}" -> ${historyItem.botReply.replace(/\s+/g, ' ').slice(0, 140)}`
+      logSource,
+      `[${actionLabel}] Code "${job.code}" -> ${historyItem.botReply.replace(/\s+/g, ' ').slice(0, 140)}`
     );
     this.deps.onStateChange();
 
@@ -1062,6 +1400,7 @@ export class BananaRedeemService {
         ? 'FAILED'
         : 'SUBMITTED';
 
+    const targetTag = item.target === 'realkid' ? 'RealKid' : 'Banana';
     const loc = item.channelName
       ? `#${item.channelName}${item.guildName ? ` · ${item.guildName}` : ''}`
       : item.channelId
@@ -1069,7 +1408,7 @@ export class BananaRedeemService {
       : 'Manual';
 
     const lines = [
-      `**[Banana Auto-Redeem · ${statusTag}]** \`${item.code}\` (<t:${Math.floor((item.finishedAt || item.createdAt) / 1000)}:R>)`,
+      `**[${targetTag} Auto-Redeem · ${statusTag}]** \`${item.code}\` (<t:${Math.floor((item.finishedAt || item.createdAt) / 1000)}:R>)`,
       item.authorUsername ? `**Nguồn:** @${item.authorUsername} · ${loc}` : `**Nguồn:** ${loc}`,
       `\`\`\`\n${item.botReply.replace(/```/g, '`\u200b``').slice(0, 1500)}\n\`\`\``,
     ];
@@ -1078,7 +1417,7 @@ export class BananaRedeemService {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: 'Banana Auto-Redeem',
+        username: `${targetTag} Auto-Redeem`,
         content: lines.join('\n').slice(0, 1990),
       }),
     }).catch(() => {});

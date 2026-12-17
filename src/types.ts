@@ -40,12 +40,19 @@ export interface ActivityConfig {
   bananaAutoRedeemEnabled: boolean;
   bananaPanelChannelId: string;
   bananaPanelGuildId: string;
-  bananaButtonType: 'redeem' | 'redeem_temp' | 'redeem_hwid';
+  bananaButtonType: 'redeem' | 'redeem_temp' | 'redeem_hwid' | 'auto_first';
   bananaWatchGuildIds: string;
   bananaWatchChannelIds: string;
   bananaCustomRegex: string;
   bananaWebhookUrl: string;
   bananaAllowBotMessages: boolean;
+  realkidAutoRedeemEnabled: boolean;
+  realkidPanelChannelId: string;
+  realkidPanelGuildId: string;
+  realkidButtonCustomId: string;
+  realkidWatchGuildIds: string;
+  realkidWatchChannelIds: string;
+  realkidCustomRegex: string;
 }
 
 export interface RobloxLivePresence {
@@ -217,25 +224,46 @@ export interface VoiceRecorderPublicState {
   recentRecordings: VoiceRecordingClipPublic[];
 }
 
-export type BananaButtonType = 'redeem' | 'redeem_temp' | 'redeem_hwid';
+export type RedeemTargetId = 'banana' | 'realkid';
+export type BananaButtonType = 'redeem' | 'redeem_temp' | 'redeem_hwid' | 'auto_first';
+
+export interface DiscoveredPanelButton {
+  customId: string;
+  label: string;
+  kind: BananaButtonType;
+}
+
+export interface DiscoveredSlashCommand {
+  id: string;
+  version: string;
+  name: string;
+  applicationId: string;
+  optionName: string;
+}
 
 export interface BananaRedeemPanelInfo {
+  target: RedeemTargetId;
   guildId: string;
   channelId: string;
   channelName?: string;
   messageId: string;
   applicationId: string;
   botUsername?: string;
+  mode: 'button_modal' | 'slash_command';
   buttons: {
     redeem?: { customId: string; label: string };
     redeem_temp?: { customId: string; label: string };
     redeem_hwid?: { customId: string; label: string };
+    auto_first?: { customId: string; label: string };
   };
+  allButtons: DiscoveredPanelButton[];
+  slashCommand?: DiscoveredSlashCommand;
   discoveredAt: number;
 }
 
 export interface BananaRedeemHistoryItem {
   id: string;
+  target: RedeemTargetId;
   code: string;
   buttonType: BananaButtonType;
   status: 'pending' | 'success' | 'failed' | 'submitted';
@@ -254,13 +282,18 @@ export interface BananaRedeemHistoryItem {
 
 export interface BananaRedeemPublicState {
   enabled: boolean;
+  realkidEnabled: boolean;
   busy: boolean;
   queueLength: number;
   panel: BananaRedeemPanelInfo | null;
+  realkidPanel: BananaRedeemPanelInfo | null;
   triedCount: number;
   successCount: number;
   failedCount: number;
+  realkidSuccessCount: number;
+  realkidFailedCount: number;
   lastError: string | null;
+  realkidLastError: string | null;
   history: BananaRedeemHistoryItem[];
 }
 

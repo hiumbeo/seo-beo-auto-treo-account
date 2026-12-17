@@ -473,12 +473,13 @@ app.post('/api/snipe/webhook/test', async (req, res) => {
 app.post('/api/banana/discover', async (req, res) => {
   try {
     const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId : undefined;
-    const panel = await selfBotManager.discoverBananaPanel(targetId);
+    const target = req.body?.target === 'realkid' ? 'realkid' : 'banana';
+    const panel = await selfBotManager.discoverBananaPanel(targetId, target);
     res.json({ ok: true, panel, state: selfBotManager.getPublicState() });
   } catch (err) {
     res.status(400).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Không tìm thấy #member-panel của BananaBot.',
+      error: err instanceof Error ? err.message : 'Không tìm thấy panel Redeem.',
     });
   }
 });
@@ -486,16 +487,30 @@ app.post('/api/banana/discover', async (req, res) => {
 app.post('/api/banana/redeem', async (req, res) => {
   try {
     const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const target =
+      req.body?.target === 'realkid' || req.body?.target === 'banana' ? req.body.target : undefined;
     const buttonType =
-      req.body?.buttonType === 'redeem_temp' || req.body?.buttonType === 'redeem_hwid'
+      req.body?.buttonType === 'redeem_temp' ||
+      req.body?.buttonType === 'redeem_hwid' ||
+      req.body?.buttonType === 'auto_first'
         ? req.body.buttonType
         : 'redeem';
-    const item = await selfBotManager.redeemBananaCodeNow(code, buttonType);
+    const customIdOverride =
+      typeof req.body?.customIdOverride === 'string' && req.body.customIdOverride.trim()
+        ? req.body.customIdOverride.trim()
+        : undefined;
+    const item = await selfBotManager.redeemBananaCodeNow(
+      code,
+      buttonType,
+      undefined,
+      target,
+      customIdOverride
+    );
     res.json({ ok: true, item, state: selfBotManager.getPublicState() });
   } catch (err) {
     res.status(400).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Redeem code Banana Hub thất bại.',
+      error: err instanceof Error ? err.message : 'Redeem code thất bại.',
     });
   }
 });

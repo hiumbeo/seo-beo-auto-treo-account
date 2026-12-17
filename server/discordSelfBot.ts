@@ -28,6 +28,7 @@ import {
   type BananaRedeemHistoryItem,
   type BananaRedeemPanelInfo,
   type BananaRedeemPublicState,
+  type RedeemTargetId,
 } from './bananaRedeem.ts';
 
 export type DiscordStatus = 'online' | 'idle' | 'dnd' | 'invisible';
@@ -78,6 +79,13 @@ export interface ActivityConfig {
   bananaCustomRegex: string;
   bananaWebhookUrl: string;
   bananaAllowBotMessages: boolean;
+  realkidAutoRedeemEnabled: boolean;
+  realkidPanelChannelId: string;
+  realkidPanelGuildId: string;
+  realkidButtonCustomId: string;
+  realkidWatchGuildIds: string;
+  realkidWatchChannelIds: string;
+  realkidCustomRegex: string;
 }
 
 export interface RobloxAccountPublic {
@@ -328,6 +336,13 @@ export const ROBLOX_PRESET: ActivityConfig = {
   bananaCustomRegex: '',
   bananaWebhookUrl: '',
   bananaAllowBotMessages: false,
+  realkidAutoRedeemEnabled: false,
+  realkidPanelChannelId: '1537039107501596714',
+  realkidPanelGuildId: '1167336337754554390',
+  realkidButtonCustomId: '',
+  realkidWatchGuildIds: '',
+  realkidWatchChannelIds: '',
+  realkidCustomRegex: '',
 };
 
 function buildSuperPropertiesObj() {
@@ -513,11 +528,24 @@ export class DiscordSelfBotManager extends EventEmitter {
         customRegex: this.config.bananaCustomRegex,
         webhookUrl: this.config.bananaWebhookUrl,
         allowBotMessages: this.config.bananaAllowBotMessages,
+        realkidEnabled: this.config.realkidAutoRedeemEnabled,
+        realkidPanelChannelId: this.config.realkidPanelChannelId,
+        realkidPanelGuildId: this.config.realkidPanelGuildId,
+        realkidButtonCustomId: this.config.realkidButtonCustomId,
+        realkidWatchGuildIds: this.config.realkidWatchGuildIds,
+        realkidWatchChannelIds: this.config.realkidWatchChannelIds,
+        realkidCustomRegex: this.config.realkidCustomRegex,
       }),
       getFallbackWebhookUrl: () => this.config.snipeWebhookUrl || '',
       updateConfig: (partial) => {
         if (partial.panelChannelId !== undefined) this.config.bananaPanelChannelId = partial.panelChannelId;
         if (partial.panelGuildId !== undefined) this.config.bananaPanelGuildId = partial.panelGuildId;
+        if (partial.realkidPanelChannelId !== undefined) {
+          this.config.realkidPanelChannelId = partial.realkidPanelChannelId;
+        }
+        if (partial.realkidPanelGuildId !== undefined) {
+          this.config.realkidPanelGuildId = partial.realkidPanelGuildId;
+        }
         this.persistState();
       },
       resolveChannelMeta: (channelId) => {
@@ -596,6 +624,12 @@ export class DiscordSelfBotManager extends EventEmitter {
             this.config.iconHash = ROBLOX_PRESET.iconHash;
             this.config.executableName = ROBLOX_PRESET.executableName;
           }
+          if (!this.config.realkidPanelChannelId) {
+            this.config.realkidPanelChannelId = ROBLOX_PRESET.realkidPanelChannelId;
+          }
+          if (!this.config.realkidPanelGuildId) {
+            this.config.realkidPanelGuildId = ROBLOX_PRESET.realkidPanelGuildId;
+          }
         }
         if (parsed.token && parsed.config?.saveTokenLocally) {
           this.token = parsed.token.trim();
@@ -654,6 +688,12 @@ export class DiscordSelfBotManager extends EventEmitter {
       }
       if (process.env.BANANA_AUTO_REDEEM === 'true') {
         this.config.bananaAutoRedeemEnabled = true;
+      }
+      if (process.env.REALKID_PANEL_CHANNEL_ID?.trim()) {
+        this.config.realkidPanelChannelId = process.env.REALKID_PANEL_CHANNEL_ID.trim();
+      }
+      if (process.env.REALKID_AUTO_REDEEM === 'true') {
+        this.config.realkidAutoRedeemEnabled = true;
       }
       this.config.platform = 'desktop';
 
@@ -1271,7 +1311,10 @@ export class DiscordSelfBotManager extends EventEmitter {
         this.cacheGuildMetadata(ready.guilds);
         this.subscribeGuildsBulk(ready.guilds);
         if (this.config.bananaAutoRedeemEnabled || this.config.bananaPanelChannelId) {
-          this.bananaRedeem.discoverPanel(this.config.bananaPanelChannelId || undefined).catch(() => {});
+          this.bananaRedeem.discoverPanel(this.config.bananaPanelChannelId || undefined, 'banana').catch(() => {});
+        }
+        if (this.config.realkidAutoRedeemEnabled || this.config.realkidPanelChannelId) {
+          this.bananaRedeem.discoverPanel(this.config.realkidPanelChannelId || undefined, 'realkid').catch(() => {});
         }
       }
 
@@ -2668,6 +2711,7 @@ export class DiscordSelfBotManager extends EventEmitter {
       guild_id?: string;
       content?: string;
       timestamp?: string;
+      webhook_id?: string;
       author?: { id?: string; username?: string; global_name?: string | null; avatar?: string | null; bot?: boolean };
       attachments?: Array<{
         url?: string;
@@ -2697,6 +2741,8 @@ export class DiscordSelfBotManager extends EventEmitter {
       }>;
     };
     if (!msg?.id || !msg?.channel_id || !msg?.author?.id) return;
+    // Skip bot & webhook messages so Snipe only records real human messages
+    if (msg.author.bot || msg.webhook_id) return;
 
     const rawAttachments = [
       ...(Array.isArray(msg.attachments) ? msg.attachments : []),
@@ -2894,18 +2940,25 @@ export class DiscordSelfBotManager extends EventEmitter {
     }
   }
 
-  public async discoverBananaPanel(targetId?: string): Promise<BananaRedeemPanelInfo> {
-    return this.bananaRedeem.discoverPanel(targetId);
+  public async discoverBananaPanel(
+    targetId?: string,
+    target: RedeemTargetId = 'banana'
+  ): Promise<BananaRedeemPanelInfo> {
+    return this.bananaRedeem.discoverPanel(targetId, target);
   }
 
   public async redeemBananaCodeNow(
     code: string,
     buttonType?: BananaButtonType,
-    channelId?: string
+    channelId?: string,
+    target?: RedeemTargetId,
+    customIdOverride?: string
   ): Promise<BananaRedeemHistoryItem> {
     return this.bananaRedeem.redeemNow({
+      target,
       code,
       buttonType,
+      customIdOverride,
       sourceType: 'manual',
       channelId,
     });
@@ -3298,7 +3351,8 @@ export class DiscordSelfBotManager extends EventEmitter {
         `${prefix}status <online|idle|dnd|invisible> - Đổi trạng thái PC`,
         `${prefix}streak                - Xem chuỗi ngày chơi game thật trên Discord`,
         `${prefix}snipe [số|@user|list] - Xem lại tin nhắn & ảnh vừa bị xóa trong kênh`,
-        `${prefix}redeem <code>         - Nhập nhanh code Banana Hub vào #member-panel`,
+        `${prefix}redeem <code>         - Nhập nhanh code Banana hoặc RealKid (tự nhận diện)`,
+        `${prefix}redeemrk <code>       - Nhập nhanh code RealKid vào kênh redeem`,
         `${prefix}clear <số>            - Xóa nhanh N tin nhắn gần nhất của bạn trong kênh`,
         `${prefix}autoquest [x]         - Tự động nhận & hoàn thành mọi Quest (video + game)`,
         `${prefix}sweepquest            - Quét Quest toàn cầu qua 40 quốc gia`,
@@ -3736,23 +3790,34 @@ export class DiscordSelfBotManager extends EventEmitter {
       return;
     }
 
-    if (cmd === 'redeem' || cmd === 'bananaredeem') {
+    if (cmd === 'redeem' || cmd === 'bananaredeem' || cmd === 'redeemrk' || cmd === 'rk') {
       const code = (args[0] || '').trim();
       if (!code) {
-        await this.sendChannelReply(channelId, `Dùng \`${prefix}redeem <code>\` (vd: \`${prefix}redeem 6064479b\`).`);
+        await this.sendChannelReply(
+          channelId,
+          `Dùng \`${prefix}redeem <code>\` (vd: \`6064479b\` hoặc \`RKPREM-...\`).`
+        );
         return;
       }
+      const explicitTarget: RedeemTargetId | undefined =
+        cmd === 'redeemrk' || cmd === 'rk'
+          ? 'realkid'
+          : cmd === 'bananaredeem'
+          ? 'banana'
+          : undefined;
       try {
         const result = await this.bananaRedeem.redeemNow({
+          target: explicitTarget,
           code,
           buttonType: this.config.bananaButtonType,
           sourceType: 'command',
           authorUsername: msg.author.username,
           channelId,
         });
+        const label = result.target === 'realkid' ? 'RealKid' : 'Banana';
         await this.sendChannelReply(
           channelId,
-          `[Banana Redeem] \`${result.code}\` (${result.status.toUpperCase()}):\n\`\`\`\n${result.botReply.slice(0, 1400)}\n\`\`\``
+          `[${label} Redeem] \`${result.code}\` (${result.status.toUpperCase()}):\n\`\`\`\n${result.botReply.slice(0, 1400)}\n\`\`\``
         );
       } catch (err) {
         await this.sendChannelReply(

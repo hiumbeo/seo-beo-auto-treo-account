@@ -21,7 +21,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { ActivityConfig, BananaButtonType, BotPublicState } from './types';
+import type { ActivityConfig, BananaButtonType, BotPublicState, RedeemTargetId } from './types';
 import { PresencePreview } from './components/PresencePreview';
 import { RobloxAccountTab } from './components/RobloxAccountTab';
 import { GameCatalogTab } from './components/GameCatalogTab';
@@ -43,7 +43,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
   { id: 'streak', label: 'Chuỗi & Auto Quest', icon: Flame },
   { id: 'badge', label: 'Farm Badge & Giờ Chơi', icon: Award },
   { id: 'snipe', label: 'Snipe Tin Xóa', icon: History },
-  { id: 'banana', label: 'Auto Redeem Banana', icon: Ticket },
+  { id: 'banana', label: 'Auto Redeem (BNN & RK)', icon: Ticket },
   { id: 'logs', label: 'Nhật ký Gateway', icon: Terminal },
   { id: 'export', label: 'Host Render & Export', icon: Code2 },
 ];
@@ -413,32 +413,39 @@ export default function App() {
     notify('Đã gửi tin nhắn thử nghiệm tới Snipe Webhook.');
   };
 
-  const handleDiscoverBananaPanel = async (targetId?: string) => {
+  const handleDiscoverBananaPanel = async (targetId?: string, target: RedeemTargetId = 'banana') => {
     setErrorMsg(null);
     const res = await fetch('/api/banana/discover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetId }),
+      body: JSON.stringify({ targetId, target }),
     });
     const json = await res.json();
     if (!res.ok || !json.ok) {
-      setErrorMsg(json.error || 'Không tìm thấy #member-panel của BananaBot.');
+      setErrorMsg(json.error || 'Không tìm thấy panel Redeem.');
       return;
     }
     setState(json.state);
-    notify(`Đã nhận diện panel BananaBot tại #${json.panel.channelName || json.panel.channelId}.`);
+    notify(
+      `Đã nhận diện panel ${target === 'realkid' ? 'RealKid' : 'BananaBot'} tại #${json.panel.channelName || json.panel.channelId}.`
+    );
   };
 
-  const handleRedeemBananaNow = async (code: string, buttonType: BananaButtonType) => {
+  const handleRedeemBananaNow = async (
+    code: string,
+    buttonType: BananaButtonType,
+    target: RedeemTargetId = 'banana',
+    customIdOverride?: string
+  ) => {
     setErrorMsg(null);
     const res = await fetch('/api/banana/redeem', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, buttonType }),
+      body: JSON.stringify({ code, buttonType, target, customIdOverride }),
     });
     const json = await res.json();
     if (!res.ok || !json.ok) {
-      setErrorMsg(json.error || 'Redeem code Banana Hub thất bại.');
+      setErrorMsg(json.error || 'Redeem code thất bại.');
       return;
     }
     setState(json.state);
@@ -514,11 +521,12 @@ export default function App() {
                     {state?.snipedMessages.length}
                   </span>
                 )}
-                {item.id === 'banana' && state?.config.bananaAutoRedeemEnabled && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-mono bg-emerald-500/20 text-emerald-300 rounded">
-                    ON
-                  </span>
-                )}
+                {item.id === 'banana' &&
+                  (state?.config.bananaAutoRedeemEnabled || state?.config.realkidAutoRedeemEnabled) && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono bg-emerald-500/20 text-emerald-300 rounded">
+                      ON
+                    </span>
+                  )}
               </button>
             );
           })}
